@@ -1,0 +1,103 @@
+{
+  "camera": {
+    "index": 0,
+    "width": 640,
+    "height": 480,
+    "mirror": true,
+    "fps": 30
+  },
+  "model": {
+    "path": "models/hand_landmarker.task",
+    "num_hands": 1,
+    "min_hand_detection_confidence": 0.6,
+    "min_hand_presence_confidence": 0.45,
+    "min_tracking_confidence": 0.4
+  },
+  "roi": {
+    "enabled": true,
+    "x_min": 0.08,
+    "y_min": 0.42,
+    "x_max": 0.95,
+    "y_max": 0.85,
+    "comment": "Exclude top 42% (head-scratch / face zone) and bottom 15% (phone typing py 0.89-0.99); all 660 logged gestures have py 0.418-0.939 (median 0.667)."
+  },
+  "cursor": {
+    "enabled_in_task_view": true,
+    "x_min": 0.54,
+    "x_max": 0.78,
+    "y_min": 0.52,
+    "y_max": 0.74,
+    "min_hand_size": 0.085,
+    "freeze_on_peace": true,
+    "pinch_click_ratio": 0.36,
+    "pinch_freeze_ratio": 0.44,
+    "pinch_confirm_frames": 3,
+    "mouse_override_px": 45,
+    "mouse_yield_seconds": 3.0,
+    "no_hand_exit_seconds": 2.5,
+    "one_euro_min_cutoff": 0.9,
+    "one_euro_beta": 0.05,
+    "one_euro_d_cutoff": 1.0,
+    "comment": "Physical mouse always wins: moving the real mouse >45px immediately cancels cursor mode and yields for 3s."
+  },
+  "thresholds": {
+    "min_hand_size": 0.1,
+    "confirm_frames": 6,
+    "open_palm_confirm_frames": 8,
+    "hold_miss_tolerance": 2,
+    "hold_max_dx": 0.04,
+    "pause_confirm_frames": 10,
+    "require_pose_release": true,
+    "release_frames": 3,
+    "cooldown_seconds": 1.0,
+    "swipe_cooldown_seconds": 0.8,
+    "swipe_window_seconds": 0.38,
+    "swipe_min_dx": 0.08,
+    "swipe_min_speed": 0.28,
+    "snap_assist_swipe_min_dx": 0.11,
+    "snap_assist_swipe_min_speed": 0.42,
+    "swipe_max_dy_ratio": 0.8,
+    "auto_standby_seconds": 4.0,
+    "picker_timeout_seconds": 12.0,
+    "task_view_timeout_seconds": 8.0,
+    "snap_assist_timeout_seconds": 8.0
+  },
+  "input_guard": {
+    "enabled": true,
+    "seconds": 10.0,
+    "comment": "Pause gesture recognition for 10s after any real mouse or keyboard activity."
+  },
+  "hotkeys": {
+    "toggle_pause": "Ctrl+Alt+G",
+    "emergency_exit": "Ctrl+Alt+K"
+  },
+  "logging": {
+    "diag": false,
+    "comment": "Set true (or pass --diag) to record 1Hz diagnostic telemetry to debug_events.jsonl."
+  },
+  "power": {
+    "standby_sleep_seconds": 0.04,
+    "comment": "Throttle frame loop gently during STANDBY/PAUSED to lower background CPU usage."
+  },
+  "mappings": {
+    "normal": {
+      "peace": "maximize",
+      "open_palm": "task_view",
+      "swipe_left": "snap_left",
+      "swipe_right": "snap_right",
+      "shaka": "toggle_pause"
+    },
+    "task_view": {
+      "open_palm": "escape",
+      "peace": "left_click",
+      "shaka": "toggle_pause"
+    },
+    "snap_assist": {
+      "open_palm": "escape",
+      "peace": "left_click",
+      "swipe_left": "snap_left",
+      "swipe_right": "snap_right",
+      "shaka": "toggle_pause"
+    }
+  }
+}

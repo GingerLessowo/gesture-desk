@@ -1,0 +1,272 @@
+"""System tray daily driver for gesture-desk.
+
+Starts gesture_mvp.py in low-CPU headless LIVE mode (--no-preview --control-stdin)
+with a click-through corner status dot. Supports toggling the debug preview window,
+pausing/resuming, hot-reloading config.json, and optional Windows autostart.
+
+Usage:
+  .venv\Scripts\pythonw.exe tray_app.py
+  .venv\Scripts\python.exe tray_app.py --selftest
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+
+from PIL import Image, ImageDraw
+import pystray
+
+from status_dot import STATE_STYLE, StatusDotOverlay
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+MVP_SCRIPT = SCRIPT_DIR / "gesture_mvp.py"
+STARTUP_DIR = Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup"
+AUTOSTART_CMD_PATH = STARTUP_DIR / "gesture-desk.cmd"
+
+STATE_LABELS: dict[str, str] = {
+    "STARTING": "启动中…",
+    "ACTIVE": "监听中",
+    "STANDBY": "待机（未检测到手）",
+    "TASK_VIEW": "任务视图光标",
+    "SNAP_ASSIST": "分屏选窗光标",
+    "PICKER": "选窗条",
+    "PAUSED": "已暂停",
+    "YIELD": "键鼠防误触中",
+    "STOPPED": "已停止",
+}
+
+
+def make_icon(hex_color: str) -> Image.Image:
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((4, 4, size - 4, size - 4), fill="#1b1f27", outline="#3a404d", width=3)
+    draw.ellipse((14, 14, size - 14, size - 14), fill=hex_color)
+    return img
+
+
+def is_autostart_enabled() -> bool:
+    return AUTOSTART_CMD_PATH.exists()
+
+
+def set_autostart(enabled: bool) -> None:
+    if enabled:
+        STARTUP_DIR.mkdir(parents=True, exist_ok=True)
+        pythonw = SCRIPT_DIR / ".venv" / "Scripts" / "pythonw.exe"
+        py_exec = pythonw if pythonw.exists() else Path(sys.executable)
+        content = f'@echo off\r\ncd /d "{SCRIPT_DIR}"\r\nstart "" "{py_exec}" "{SCRIPT_DIR / "tray_app.py"}"\r\n'
+        AUTOSTART_CMD_PATH.write_text(content, encoding="utf-8")
+    else:
+        if AUTOSTART_CMD_PATH.exists():
+            AUTOSTART_CMD_PATH.unlink()
+
+
+class GestureTrayApp:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.state = "STARTING"
+        self.preview_enabled = False
+        self.dot_enabled = True
+        self.proc: subprocess.Popen | None = None
+        self.dot = StatusDotOverlay(visible=self.dot_enabled)
+        self.stopping = False
+
+        self.icon = pystray.Icon(
+            "gesture-desk",
+            make_icon("#8a92a0"),
+            "gesture-desk",
+            menu=self._build_menu(),
+        )
+
+    def _build_menu(self) -> pystray.Menu:
+        return pystray.Menu(
+            pystray.MenuItem(lambda _item: f"状态：{STATE_LABELS.get(self.state, self.state)}", None, enabled=False),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                lambda _item: "恢复监听 (Ctrl+Alt+G)" if self.state == "PAUSED" else "暂停监听 (Ctrl+Alt+G)",
+                self.toggle_pause,
+            ),
+            pystray.MenuItem(
+                "调试预览窗",
+                self.toggle_preview,
+                checked=lambda _item: self.preview_enabled,
+            ),
+            pystray.MenuItem(
+                "角落状态点",
+                self.toggle_dot,
+                checked=lambda _item: self.dot_enabled,
+            ),
+            pystray.MenuItem("重载 config.json", self.reload_config),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "开机自启",
+                self.toggle_autostart,
+                checked=lambda _item: is_autostart_enabled(),
+            ),
+            pystray.MenuItem("打开项目目录", self.open_folder),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("退出 (Ctrl+Alt+K)", self.quit),
+        )
+
+    def _apply_state(self, new_state: str) -> None:
+        self.state = new_state
+        color, _ = STATE_STYLE.get(new_state, ("#8a92a0", new_state))
+        self.icon.icon = make_icon(color)
+        self.icon.title = f"gesture-desk · {STATE_LABELS.get(new_state, new_state)}"
+        self.dot.set_state(new_state)
+        self.icon.update_menu()
+
+    def _send_cmd(self, cmd: str) -> None:
+        with self.lock:
+            proc = self.proc
+            if proc is None or proc.poll() is not None or proc.stdin is None:
+                return
+            try:
+                proc.stdin.write(json.dumps({"cmd": cmd}) + "\n")
+                proc.stdin.flush()
+            except OSError:
+                pass
+
+    def _spawn_worker(self) -> None:
+        python_exe = SCRIPT_DIR / ".venv" / "Scripts" / "python.exe"
+        py_cmd = str(python_exe if python_exe.exists() else Path(sys.executable))
+        cmd = [py_cmd, str(MVP_SCRIPT), "--control-stdin"]
+        if not self.preview_enabled:
+            cmd.append("--no-preview")
+
+        flags = subprocess.CREATE_NO_WINDOW if (sys.platform == "win32" and not self.preview_enabled) else 0
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(SCRIPT_DIR),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+            creationflags=flags,
+        )
+        with self.lock:
+            self.proc = proc
+        self._apply_state("STANDBY")
+        threading.Thread(target=self._watch_worker, args=(proc,), name="worker-stdout", daemon=True).start()
+
+    def _watch_worker(self, proc: subprocess.Popen) -> None:
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                line = line.strip()
+                if not line.startswith("STATE:"):
+                    continue
+                try:
+                    data = json.loads(line[6:])
+                    self._apply_state(str(data["state"]))
+                except (json.JSONDecodeError, KeyError):
+                    continue
+        proc.wait()
+        with self.lock:
+            is_current = (self.proc is proc)
+        if is_current and not self.stopping:
+            # Child exited (e.g. emergency hotkey Ctrl+Alt+K) -> exit tray cleanly too
+            self._apply_state("STOPPED")
+            self.dot.stop()
+            self.icon.stop()
+
+    def _stop_worker(self) -> None:
+        with self.lock:
+            proc = self.proc
+            self.proc = None
+        if proc is None:
+            return
+        if proc.poll() is None and proc.stdin is not None:
+            try:
+                proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                proc.stdin.flush()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def toggle_pause(self, _icon=None, _item=None) -> None:
+        self._send_cmd("toggle_pause")
+
+    def toggle_preview(self, _icon=None, _item=None) -> None:
+        self.preview_enabled = not self.preview_enabled
+        # Restart child cleanly with/without preview window
+        old_proc = None
+        with self.lock:
+            old_proc = self.proc
+            self.proc = None
+        if old_proc is not None and old_proc.poll() is None:
+            try:
+                if old_proc.stdin is not None:
+                    old_proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                    old_proc.stdin.flush()
+                old_proc.wait(timeout=3.0)
+            except Exception:
+                old_proc.terminate()
+                old_proc.wait(timeout=1.5)
+        self._spawn_worker()
+
+    def toggle_dot(self, _icon=None, _item=None) -> None:
+        self.dot_enabled = not self.dot_enabled
+        self.dot.set_visible(self.dot_enabled)
+        self.icon.update_menu()
+
+    def reload_config(self, _icon=None, _item=None) -> None:
+        self._send_cmd("reload")
+
+    def toggle_autostart(self, _icon=None, _item=None) -> None:
+        set_autostart(not is_autostart_enabled())
+        self.icon.update_menu()
+
+    def open_folder(self, _icon=None, _item=None) -> None:
+        if sys.platform == "win32":
+            os.startfile(str(SCRIPT_DIR))
+
+    def quit(self, _icon=None, _item=None) -> None:
+        self.stopping = True
+        self._stop_worker()
+        self.dot.stop()
+        self.icon.stop()
+
+    def run(self) -> None:
+        def setup(icon: pystray.Icon) -> None:
+            icon.visible = True
+            self._spawn_worker()
+
+        self.icon.run(setup=setup)
+
+
+def _selftest() -> int:
+    for key, (color, label) in STATE_STYLE.items():
+        img = make_icon(color)
+        assert img.size == (64, 64), (key, img.size)
+        assert label
+    print(f"[OK] Icons generated for {len(STATE_STYLE)} states; autostart path: {AUTOSTART_CMD_PATH}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="System tray launcher for gesture-desk.")
+    parser.add_argument("--selftest", action="store_true", help="Validate icons and paths without running tray.")
+    args = parser.parse_args()
+    if args.selftest:
+        return _selftest()
+    GestureTrayApp().run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
