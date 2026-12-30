@@ -1094,6 +1094,7 @@ def main() -> int:
                 continue
             cmd = msg.get("cmd")
             if cmd == "quit":
+                logger.write("exit", source="tray")
                 stop_event.set()
                 return
             elif cmd == "reload":
@@ -1206,7 +1207,7 @@ def main() -> int:
     print(f"[INFO] Debug event log: {args.log}")
     print("[INFO] Gestures (normal): open_palm=Win+Tab | swipe L/R=Snap L/R (+Snap Assist cursor) | peace=Win+Up | shaka=pause")
     print("[INFO] Gestures (task_view/snap_assist): index finger=cursor | pinch or peace=left click | open_palm=Esc")
-    print("[INFO] Preview keys: d=dry-run/live | p=pause | r=reload config | m=mark feedback | q/Esc=quit")
+    print("[INFO] Preview keys: d=dry-run/live | p=pause | r=reload config | m=mark feedback | q=quit")
 
     window_name = "gesture-desk MVP (Interactive Debug)"
     last_frame_ts = time.perf_counter()
@@ -1545,7 +1546,8 @@ def main() -> int:
                     _draw_overlay(cv2, frame, sm, roi_cfg, landmarks, fps, controller.dry_run, telemetry, now, active_toast)
                     cv2.imshow(window_name, frame)
                     key = cv2.waitKey(1) & 0xFF
-                    if key == ord("q") or key == 27:
+                    if key == ord("q"):
+                        logger.write("exit", source="key:q")
                         break
                     elif key == ord("p"):
                         with state_lock:
