@@ -1,5 +1,10 @@
 # gesture-desk
 
+[![CI](https://github.com/GingerLessowo/gesture-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/GingerLessowo/gesture-desk/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**中文** | [English](README_EN.md)
+
 轻量的 Windows **摄像头手势控窗工具**（离线运行 · 低误触 · 适合手机打字 / 免手切窗场景）。
 
 基于 Google **MediaPipe Tasks `HandLandmarker`** 与纯 `ctypes` Win32 API（`SendInput` / `GetLastInputInfo` / `EnumWindows`），无全局键鼠钩子，不上传任何画面。
@@ -13,7 +18,7 @@
   - **光标模式物理鼠标秒让权**：鼠标位移 `> 45px` 或按键即 1 帧内退出光标模式
   - **顶部 / 底部 ROI 屏蔽**：默认屏蔽画面顶部 42%（防挠头/摸脸）与底部 15%（防拿手机打字）
   - **姿势确认 + 松手锁存 + 运动守卫**：避免过渡姿势与甩手误触；握拳默认保持中性不绑动作
-- **日常托盘形态**：系统托盘图标 + 右上角点击穿透极简状态点（独立 `tkinter` 进程），默认无预览窗降 CPU，支持热重载配置与可选开机自启
+- **日常托盘形态**：系统托盘图标 + 右上角点击穿透极简状态点（独立 `tkinter` 进程），内置单实例互斥与异常退出弹窗，默认无预览窗降 CPU，支持热重载配置与可选开机自启
 
 ## 快速开始
 
@@ -75,18 +80,30 @@ uv pip install -r requirements.txt
 - `camera.index` / `camera.mirror`：摄像头编号与镜像翻转
 - `roi.y_min` / `roi.y_max`：有效手势纵向区间（默认 `0.42`–`0.85`，按摄像头俯仰角微调）
 - `cursor.x_min`–`x_max` / `cursor.y_min`–`y_max`：腕部光标映射舒适区（默认偏右下手部习惯位，按个人坐姿调整）
+- `cursor.pinch_box_margin`：允许捏合点击超出光标框的缓冲边距（默认 `0.08`，防边缘/角落误点；设 `-1` 关闭限制）
 - `input_guard.enabled` / `input_guard.seconds`：键鼠防误触开关与冷却秒数（默认 `true` / `10.0`）
 - `thresholds.*`：确认帧数、冷却时间、甩动幅度与速度阈值
-- `logging.diag`：设为 `true`（或加 `--diag`）记录 1Hz 诊断日志到 `debug_events.jsonl`
+- `logging.diag` / `logging.max_bytes`：设为 `true`（或加 `--diag`）记录 1Hz 诊断日志到 `debug_events.jsonl`，默认超过 `5 MB` 自动轮转为 `.1` 备份
 - `mappings.*`：各模式下手势到动作的映射
+
+## 本地测试
+
+单元测试完全离线，无需摄像头、GUI 或联网：
+
+```powershell
+python -m unittest discover -s tests -v
+python window_actions.py --selftest
+python tray_app.py --selftest
+```
 
 ## 文件结构
 
-- [tray_app.py](tray_app.py)：日常系统托盘入口（含可选 Windows 开机自启）
+- [tray_app.py](tray_app.py)：日常系统托盘入口（含单实例互斥与可选 Windows 开机自启）
 - [status_dot.py](status_dot.py)：右上角点击穿透极简状态点（独立 `tkinter` 进程）
 - [gesture_mvp.py](gesture_mvp.py)：核心识别引擎、防误触状态机与交互调试预览
 - [window_actions.py](window_actions.py)：纯 `ctypes` Win32 `SendInput` / `GetLastInputInfo` / `EnumWindows` 控制层
 - [config.json](config.json)：阈值、ROI、光标区、键鼠防误触与映射配置
+- [tests/test_core.py](tests/test_core.py)：核心逻辑离线单元测试
 - [window_picker.py](window_picker.py)：可选的 Win32 大号编号选窗条原型（方案 A 留档）
 
 ## 开源说明与许可

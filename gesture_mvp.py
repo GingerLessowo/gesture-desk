@@ -82,11 +82,24 @@ def load_config(path: Path) -> dict:
 
 
 class EventLogger:
-    """Appends structured JSONL events for interactive debugging and tuning."""
+    """Appends structured JSONL events with optional size-based log rotation."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, max_bytes: int = 5 * 1024 * 1024, check_every: int = 200) -> None:
         self.path = path
+        self.max_bytes = max(0, int(max_bytes))
+        self._check_every = max(1, int(check_every))
+        self._writes = 0
         self._lock = threading.Lock()
+
+    def _maybe_rotate(self) -> None:
+        if self.max_bytes <= 0:
+            return
+        try:
+            if self.path.exists() and self.path.stat().st_size >= self.max_bytes:
+                backup = self.path.with_name(self.path.name + ".1")
+                self.path.replace(backup)
+        except OSError:
+            pass
 
     def write(self, event_type: str, **fields) -> None:
         record = {
@@ -96,8 +109,11 @@ class EventLogger:
         }
         line = json.dumps(record, ensure_ascii=False)
         with self._lock:
+            if self._writes == 0 or (self._writes % self._check_every) == 0:
+                self._maybe_rotate()
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
+            self._writes += 1
 
 
 def parse_hotkey(spec: str) -> tuple[int, int]:
@@ -395,6 +411,7 @@ class TaskViewCursor:
         self.fx = OneEuroFilter()
         self.fy = OneEuroFilter()
         self.last_pos: tuple[int, int] = (self.screen_w // 2, self.screen_h // 2)
+        self.has_mapped_pos = False
         self.pinch_frames = 0
         self.pinch_latched = False
         self.apply_config(cfg)
@@ -411,6 +428,7 @@ class TaskViewCursor:
         self.pinch_click_ratio = float(c.get("pinch_click_ratio", 0.36))
         self.pinch_freeze_ratio = float(c.get("pinch_freeze_ratio", 0.44))
         self.pinch_confirm_frames = int(c.get("pinch_confirm_frames", 3))
+        self.pinch_box_margin = float(c.get("pinch_box_margin", 0.08))
         self.mouse_override_px = float(c.get("mouse_override_px", 45.0))
         self.mouse_yield_s = float(c.get("mouse_yield_seconds", 3.0))
         self.no_hand_exit_s = float(c.get("no_hand_exit_seconds", 2.5))
@@ -424,8 +442,19 @@ class TaskViewCursor:
     def reset(self) -> None:
         self.fx.reset()
         self.fy.reset()
+        self.has_mapped_pos = False
         self.pinch_frames = 0
         self.pinch_latched = False
+
+    def in_pinch_zone(self, ix: float, iy: float) -> bool:
+        """Return True when the index fingertip is inside the cursor box (+margin)."""
+        if self.pinch_box_margin < 0.0:
+            return True
+        m = self.pinch_box_margin
+        return (
+            (self.x_min - m) <= ix <= (self.x_max + m)
+            and (self.y_min - m) <= iy <= (self.y_max + m)
+        )
 
     def update(
         self,
@@ -449,9 +478,11 @@ class TaskViewCursor:
             sx = self.fx.filter(now, nx * (self.screen_w - 1))
             sy = self.fy.filter(now, ny * (self.screen_h - 1))
             self.last_pos = (int(round(sx)), int(round(sy)))
+            self.has_mapped_pos = True
 
         clicked = False
-        if not allow_click:
+        can_click = allow_click and self.has_mapped_pos and self.in_pinch_zone(ix, iy)
+        if not can_click:
             self.pinch_frames = 0
             if p_ratio > self.pinch_freeze_ratio:
                 self.pinch_latched = False
@@ -996,11 +1027,12 @@ def main() -> int:
     roi_cfg = cfg["roi"]
     hotkey_cfg = cfg["hotkeys"]
     diag_enabled = bool(args.diag or cfg.get("logging", {}).get("diag", False))
+    log_max_bytes = int(cfg.get("logging", {}).get("max_bytes", 5 * 1024 * 1024))
     standby_sleep_s = float(cfg.get("power", {}).get("standby_sleep_seconds", 0.04))
     cam_index = cam_cfg["index"] if args.camera is None else args.camera
 
     model_path = ensure_model(SCRIPT_DIR / model_cfg["path"], download=args.download_model)
-    logger = EventLogger(args.log)
+    logger = EventLogger(args.log, max_bytes=log_max_bytes)
 
     import cv2
     import mediapipe as mp
@@ -1549,6 +1581,9 @@ def main() -> int:
                         try:
                             cfg = load_config(args.config)
                             roi_cfg = cfg["roi"]
+                            diag_enabled = bool(args.diag or cfg.get("logging", {}).get("diag", False))
+                            standby_sleep_s = float(cfg.get("power", {}).get("standby_sleep_seconds", 0.04))
+                            logger.max_bytes = max(0, int(cfg.get("logging", {}).get("max_bytes", 5 * 1024 * 1024)))
                             with state_lock:
                                 sm.apply_config(cfg)
                                 cursor.apply_config(cfg)

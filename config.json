@@ -32,6 +32,7 @@
     "pinch_click_ratio": 0.36,
     "pinch_freeze_ratio": 0.44,
     "pinch_confirm_frames": 3,
+    "pinch_box_margin": 0.08,
     "mouse_override_px": 45,
     "mouse_yield_seconds": 3.0,
     "no_hand_exit_seconds": 2.5,

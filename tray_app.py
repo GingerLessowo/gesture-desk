@@ -12,6 +12,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections import deque
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -28,6 +30,50 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 MVP_SCRIPT = SCRIPT_DIR / "gesture_mvp.py"
 STARTUP_DIR = Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup"
 AUTOSTART_CMD_PATH = STARTUP_DIR / "gesture-desk.cmd"
+SINGLE_INSTANCE_MUTEX = r"Local\gesture-desk-tray-singleton"
+ERROR_ALREADY_EXISTS = 183
+
+
+class SingleInstanceMutex:
+    """Prevents launching duplicate tray processes fighting over the same webcam."""
+
+    def __init__(self, name: str = SINGLE_INSTANCE_MUTEX) -> None:
+        self.name = name
+        self._handle = None
+
+    def acquire(self) -> bool:
+        if sys.platform != "win32":
+            return True
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        handle = kernel32.CreateMutexW(None, False, self.name)
+        if not handle:
+            return True
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+            return False
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        if self._handle is None or sys.platform != "win32":
+            return
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle(ctypes.c_void_p(self._handle))
+        self._handle = None
+
+
+def _show_error_dialog(title: str, message: str) -> None:
+    if sys.platform != "win32":
+        print(f"[ERROR] {title}: {message}", file=sys.stderr)
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MessageBoxW(None, message, title, 0x10)
+    except Exception:
+        pass
 
 STATE_LABELS: dict[str, str] = {
     "STARTING": "启动中…",
@@ -146,18 +192,40 @@ class GestureTrayApp:
             cwd=str(SCRIPT_DIR),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            errors="replace",
             bufsize=1,
             creationflags=flags,
         )
+        stderr_tail: deque[str] = deque(maxlen=25)
         with self.lock:
             self.proc = proc
         self._apply_state("STANDBY")
-        threading.Thread(target=self._watch_worker, args=(proc,), name="worker-stdout", daemon=True).start()
+        threading.Thread(
+            target=self._drain_stderr,
+            args=(proc, stderr_tail),
+            name="worker-stderr",
+            daemon=True,
+        ).start()
+        threading.Thread(
+            target=self._watch_worker,
+            args=(proc, stderr_tail),
+            name="worker-stdout",
+            daemon=True,
+        ).start()
 
-    def _watch_worker(self, proc: subprocess.Popen) -> None:
+    @staticmethod
+    def _drain_stderr(proc: subprocess.Popen, tail: deque[str]) -> None:
+        if proc.stderr is None:
+            return
+        for line in proc.stderr:
+            text = line.rstrip()
+            if text:
+                tail.append(text)
+
+    def _watch_worker(self, proc: subprocess.Popen, stderr_tail: deque[str]) -> None:
         if proc.stdout is not None:
             for line in proc.stdout:
                 line = line.strip()
@@ -168,10 +236,13 @@ class GestureTrayApp:
                     self._apply_state(str(data["state"]))
                 except (json.JSONDecodeError, KeyError):
                     continue
-        proc.wait()
+        code = proc.wait()
         with self.lock:
             is_current = (self.proc is proc)
         if is_current and not self.stopping:
+            if code != 0 and stderr_tail:
+                msg = "\n".join(list(stderr_tail)[-12:])
+                _show_error_dialog("gesture-desk 启动失败", f"后台识别进程异常退出（退出码 {code}）：\n\n{msg}")
             # Child exited (e.g. emergency hotkey Ctrl+Alt+K) -> exit tray cleanly too
             self._apply_state("STOPPED")
             self.dot.stop()
@@ -264,7 +335,14 @@ def main() -> int:
     args = parser.parse_args()
     if args.selftest:
         return _selftest()
-    GestureTrayApp().run()
+    mutex = SingleInstanceMutex()
+    if not mutex.acquire():
+        print("[INFO] gesture-desk tray is already running.")
+        return 0
+    try:
+        GestureTrayApp().run()
+    finally:
+        mutex.release()
     return 0
 
 
