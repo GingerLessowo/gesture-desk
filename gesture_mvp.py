@@ -48,6 +48,7 @@ from window_picker import CARDS_PER_PAGE, WindowPickerOverlay
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = SCRIPT_DIR / "config.json"
 DEFAULT_LOG_PATH = SCRIPT_DIR / "debug_events.jsonl"
+DEFAULT_TRACE_PATH = SCRIPT_DIR / "session_trace.jsonl"
 MODEL_DOWNLOAD_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
     "hand_landmarker/float16/1/hand_landmarker.task"
@@ -114,6 +115,74 @@ class EventLogger:
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
             self._writes += 1
+
+
+class TraceRecorder:
+    """Privacy-safe ~12Hz skeleton/cursor/action recorder for replay & UX analysis.
+
+    Records ONLY normalized 21-point hand coordinates, gesture/mode state,
+    screen cursor (x, y), and fired actions — NO camera pixels, NO screenshots,
+    and NO window titles.
+    """
+
+    def __init__(self, path: Path, min_interval_s: float = 0.08) -> None:
+        self.path = path
+        self.min_interval_s = max(0.02, float(min_interval_s))
+        self.enabled = False
+        self._lock = threading.Lock()
+        self._t0 = 0.0
+        self._last_write = -1e9
+
+    def start(self, now: float, reset_file: bool = True) -> None:
+        with self._lock:
+            self.enabled = True
+            self._t0 = now
+            self._last_write = -1e9
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if reset_file:
+                self.path.write_text("", encoding="utf-8")
+
+    def stop(self) -> None:
+        with self._lock:
+            self.enabled = False
+
+    def record(
+        self,
+        now: float,
+        mode: str,
+        gate: str,
+        raw_pose: str | None,
+        fingers: str,
+        frozen: bool,
+        hold_prog: float,
+        cx: int,
+        cy: int,
+        landmarks,
+        event: dict | None = None,
+    ) -> None:
+        with self._lock:
+            if not self.enabled:
+                return
+            if event is None and (now - self._last_write) < self.min_interval_s:
+                return
+            self._last_write = now
+            rec: dict = {
+                "t": round(max(0.0, now - self._t0), 3),
+                "mode": mode,
+                "gate": gate,
+                "pose": raw_pose,
+                "fingers": fingers,
+                "frozen": bool(frozen),
+                "hold": round(hold_prog, 2),
+                "cx": int(cx),
+                "cy": int(cy),
+            }
+            if landmarks is not None:
+                rec["lm"] = [[round(float(lm.x), 3), round(float(lm.y), 3)] for lm in landmarks]
+            if event is not None:
+                rec["ev"] = event
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 def parse_hotkey(spec: str) -> tuple[int, int]:
@@ -429,6 +498,8 @@ class TaskViewCursor:
         self.pinch_freeze_ratio = float(c.get("pinch_freeze_ratio", 0.44))
         self.pinch_confirm_frames = int(c.get("pinch_confirm_frames", 3))
         self.pinch_box_margin = float(c.get("pinch_box_margin", 0.08))
+        self.snap_assist_half_screen = bool(c.get("snap_assist_half_screen", True))
+        self.snap_assist_half_pad = max(0.0, min(0.15, float(c.get("snap_assist_half_pad", 0.02))))
         self.mouse_override_px = float(c.get("mouse_override_px", 45.0))
         self.mouse_yield_s = float(c.get("mouse_yield_seconds", 3.0))
         self.no_hand_exit_s = float(c.get("no_hand_exit_seconds", 2.5))
@@ -456,6 +527,15 @@ class TaskViewCursor:
             and (self.y_min - m) <= iy <= (self.y_max + m)
         )
 
+    def x_range_for_snap(self, snap_side: str | None) -> tuple[float, float] | None:
+        """Return normalized screen X range for Snap Assist opposite-half mapping."""
+        if not self.snap_assist_half_screen or snap_side not in {"left", "right"}:
+            return None
+        pad = self.snap_assist_half_pad
+        if snap_side == "left":
+            return (0.5 + pad, 1.0 - pad)
+        return (pad, 0.5 - pad)
+
     def update(
         self,
         now: float,
@@ -464,6 +544,7 @@ class TaskViewCursor:
         p_ratio: float,
         allow_click: bool,
         external_freeze: bool = False,
+        x_range: tuple[float, float] | None = None,
     ) -> tuple[tuple[int, int], bool, bool]:
         """Update cursor state.
 
@@ -475,7 +556,12 @@ class TaskViewCursor:
             ny = (iy - self.y_min) / max(1e-4, self.y_max - self.y_min)
             nx = max(0.0, min(1.0, nx))
             ny = max(0.0, min(1.0, ny))
-            sx = self.fx.filter(now, nx * (self.screen_w - 1))
+            if x_range is not None:
+                lo, hi = x_range
+                target_x = (lo + nx * (hi - lo)) * (self.screen_w - 1)
+            else:
+                target_x = nx * (self.screen_w - 1)
+            sx = self.fx.filter(now, target_x)
             sy = self.fy.filter(now, ny * (self.screen_h - 1))
             self.last_pos = (int(round(sx)), int(round(sy)))
             self.has_mapped_pos = True
@@ -589,6 +675,7 @@ class GestureStateMachine:
         self.picker_mode = False
         self.task_view_mode = False
         self.snap_assist_mode = False
+        self.snap_side: str | None = None
         self.last_hand_time = -1e9
         self.last_action_time = -1e9
         self.last_swipe_time = -1e9
@@ -640,6 +727,7 @@ class GestureStateMachine:
             self.picker_mode = False
             self.task_view_mode = False
             self.snap_assist_mode = False
+            self.snap_side = None
         state = "PAUSED" if self.paused else "ACTIVE"
         self.last_event_text = f"{state} ({source})"
         return self.paused
@@ -672,6 +760,7 @@ class GestureStateMachine:
         self.picker_mode = False
         self.task_view_mode = False
         self.snap_assist_mode = False
+        self.snap_side = None
         self.hold_count = 0
         self.hold_miss_count = 0
         self.current_pose = None
@@ -699,6 +788,7 @@ class GestureStateMachine:
             self.task_view_mode = False
         if self.snap_assist_mode and (now - self.snap_assist_entered_at >= self.snap_assist_timeout_s):
             self.snap_assist_mode = False
+            self.snap_side = None
 
     def update_no_hand(self, now: float) -> None:
         self.current_pose = None
@@ -759,6 +849,7 @@ class GestureStateMachine:
                     if action in {"snap_left", "snap_right"} and "snap_assist" in self.mappings:
                         self.snap_assist_mode = True
                         self.snap_assist_entered_at = now
+                        self.snap_side = "left" if action == "snap_left" else "right"
                     self.last_event_text = f"{swipe} -> {action}"
                     return swipe, action
         else:
@@ -835,9 +926,11 @@ class GestureStateMachine:
             self.task_view_mode = True
             self.task_view_entered_at = now
             self.snap_assist_mode = False
+            self.snap_side = None
         elif action in {"enter", "escape", "left_click"}:
             self.task_view_mode = False
             self.snap_assist_mode = False
+            self.snap_side = None
 
         self.last_event_text = f"{pose} -> {action}"
         return pose, action
@@ -910,7 +1003,11 @@ def _draw_overlay(
             (40, 200, 255),
             2,
         )
-        zone_lbl = "SNAP ASSIST CURSOR" if sm.snap_assist_mode else "TASK VIEW CURSOR"
+        zone_lbl = (
+            f"SNAP CURSOR ({'R' if sm.snap_side == 'left' else 'L'} HALF)"
+            if sm.snap_assist_mode and sm.snap_side in {"left", "right"}
+            else ("SNAP ASSIST CURSOR" if sm.snap_assist_mode else "TASK VIEW CURSOR")
+        )
         cv2.putText(
             frame,
             zone_lbl,
@@ -1016,6 +1113,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Start in dry-run (press 'd' to toggle live).")
     parser.add_argument("--no-preview", action="store_true", help="Run headless without OpenCV preview window.")
     parser.add_argument("--diag", action="store_true", help="Enable 1Hz diag telemetry logging to debug_events.jsonl.")
+    parser.add_argument("--trace", type=Path, default=None, help="Record privacy-free ~12Hz skeleton/action trace JSONL.")
     parser.add_argument("--control-stdin", action="store_true", help="Read JSON control commands from stdin and emit STATE lines.")
     parser.add_argument("--download-model", action="store_true", help="Auto-download hand_landmarker.task if missing.")
     parser.add_argument("--max-frames", type=int, default=0, help="Stop automatically after N frames (0=infinite).")
@@ -1033,6 +1131,11 @@ def main() -> int:
 
     model_path = ensure_model(SCRIPT_DIR / model_cfg["path"], download=args.download_model)
     logger = EventLogger(args.log, max_bytes=log_max_bytes)
+    trace_path = args.trace if args.trace is not None else (SCRIPT_DIR / str(cfg.get("logging", {}).get("trace_path", "session_trace.jsonl")))
+    tracer = TraceRecorder(trace_path)
+    if args.trace is not None or bool(cfg.get("logging", {}).get("trace", False)):
+        tracer.start(time.perf_counter(), reset_file=True)
+        print(f"[INFO] Skeleton trace recording ON -> {trace_path}")
 
     import cv2
     import mediapipe as mp
@@ -1052,6 +1155,7 @@ def main() -> int:
     picker_page = 0
     picker_visible = False
     was_task_view = False
+    was_snap_side: str | None = None
     last_written_cursor: tuple[int, int] | None = None
     cursor_yield_until = 0.0
     cursor_no_hand_since: float | None = None
@@ -1116,6 +1220,12 @@ def main() -> int:
                     if not paused:
                         input_guard.clear(time.perf_counter(), grace_s=0.6)
                 logger.write("pause_toggle", source="tray", paused=paused)
+            elif cmd == "start_trace":
+                tracer.start(time.perf_counter(), reset_file=True)
+                logger.write("trace_toggle", enabled=True, path=str(trace_path.name))
+            elif cmd == "stop_trace":
+                tracer.stop()
+                logger.write("trace_toggle", enabled=False)
 
     if args.control_stdin:
         threading.Thread(target=_control_reader, name="stdin-control", daemon=True).start()
@@ -1343,6 +1453,7 @@ def main() -> int:
                                     and (raw_pose != "open_palm")
                                     and not peace_freeze
                                 )
+                                x_range = cursor.x_range_for_snap(sm.snap_side) if sm.snap_assist_mode else None
                                 pos, frozen, pinch_clicked = cursor.update(
                                     now,
                                     idx_tip.x,
@@ -1350,6 +1461,7 @@ def main() -> int:
                                     p_ratio,
                                     allow_pinch,
                                     external_freeze=peace_freeze,
+                                    x_range=x_range,
                                 )
                                 telemetry["frozen"] = frozen
                                 telemetry["cx"], telemetry["cy"] = pos
@@ -1367,6 +1479,7 @@ def main() -> int:
                                     sm.last_action_mode = prev_mode
                                     sm.task_view_mode = False
                                     sm.snap_assist_mode = False
+                                    sm.snap_side = None
                                     last_written_cursor = None
                                     sm.last_event_text = f"pinch -> click ({pos[0]},{pos[1]})"
                                     fired = ("pinch", "left_click")
@@ -1391,7 +1504,7 @@ def main() -> int:
                             last_diag_ts = now
                             logger.write("diag", gate="NO_HAND", mode=sm.mode_name(), raw_pose=None, fingers="-----", hold=0, latched=sm.latched_pose, px=0.0, py=0.0, size=0.0, dx=0.0)
 
-                    if sm.is_cursor_mode() and not was_task_view:
+                    if (sm.is_cursor_mode() and not was_task_view) or (sm.snap_assist_mode and sm.snap_side != was_snap_side):
                         cursor.reset()
                         last_written_cursor = None
                         cursor_no_hand_since = None
@@ -1399,6 +1512,7 @@ def main() -> int:
                         last_written_cursor = None
                         cursor_no_hand_since = None
                     was_task_view = sm.is_cursor_mode()
+                    was_snap_side = sm.snap_side if sm.snap_assist_mode else None
 
                 # Also show when pinch_ratio is close to freeze threshold during active cursor debugging
                 if sm.is_cursor_mode():
@@ -1440,12 +1554,19 @@ def main() -> int:
                         **extra_diag,
                     )
 
+                trace_event: dict | None = None
                 if fired is not None:
                     gesture_name, action_name = fired
                     extra_fields = {}
                     if action_name == "left_click":
                         extra_fields["click_x"] = cursor.last_pos[0]
                         extra_fields["click_y"] = cursor.last_pos[1]
+                    trace_event = {
+                        "gesture": gesture_name,
+                        "action": action_name,
+                        "mode": sm.last_action_mode,
+                        **extra_fields,
+                    }
                     logger.write(
                         "gesture_fired",
                         gesture=gesture_name,
@@ -1540,6 +1661,26 @@ def main() -> int:
                         picker.hide()
 
                 emit_state(now)
+
+                if tracer.enabled:
+                    trace_mode = (
+                        "paused"
+                        if sm.paused
+                        else ("guard" if is_guarded else sm.mode_name())
+                    )
+                    tracer.record(
+                        now=now,
+                        mode=trace_mode,
+                        gate=telemetry["gate"],
+                        raw_pose=telemetry["raw_pose"],
+                        fingers=telemetry["fingers"],
+                        frozen=telemetry["frozen"],
+                        hold_prog=sm.hold_progress(),
+                        cx=telemetry["cx"],
+                        cy=telemetry["cy"],
+                        landmarks=landmarks,
+                        event=trace_event,
+                    )
 
                 if not args.no_preview:
                     active_toast = toast_text if now < toast_until else ""

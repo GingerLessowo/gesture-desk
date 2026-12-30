@@ -4,3 +4,4 @@ __pycache__/
 models/*.task
 *.log
 debug_events.jsonl
+*_trace.jsonl

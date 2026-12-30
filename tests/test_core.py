@@ -225,6 +225,33 @@ class TestTaskViewCursor(unittest.TestCase):
         ]
         self.assertTrue(any(clicks))
 
+    def test_snap_assist_opposite_half_mapping(self) -> None:
+        # snap_left -> cursor maps strictly to RIGHT half [0.52, 0.98]
+        r_right = self.cursor.x_range_for_snap("left")
+        self.assertEqual(r_right, (0.52, 0.98))
+        pos_l, _, _ = self.cursor.update(1.0, self.cursor.x_min, self.cursor.y_min, 0.9, True, x_range=r_right)
+        self.cursor.reset()
+        pos_r, _, _ = self.cursor.update(2.0, self.cursor.x_max, self.cursor.y_max, 0.9, True, x_range=r_right)
+        self.assertGreaterEqual(pos_l[0], 720)
+        self.assertLessEqual(pos_r[0], 1439)
+        self.assertGreater(pos_r[0], pos_l[0])
+
+        # snap_right -> cursor maps strictly to LEFT half [0.02, 0.48]
+        r_left = self.cursor.x_range_for_snap("right")
+        self.assertEqual(r_left, (0.02, 0.48))
+        self.cursor.reset()
+        pos_l2, _, _ = self.cursor.update(3.0, self.cursor.x_min, self.cursor.y_min, 0.9, True, x_range=r_left)
+        self.cursor.reset()
+        pos_r2, _, _ = self.cursor.update(4.0, self.cursor.x_max, self.cursor.y_max, 0.9, True, x_range=r_left)
+        self.assertGreaterEqual(pos_l2[0], 0)
+        self.assertLess(pos_r2[0], 720)
+
+        # Disabled flag falls back to full screen (None)
+        cfg = copy.deepcopy(self.cfg)
+        cfg["cursor"]["snap_assist_half_screen"] = False
+        self.cursor.apply_config(cfg)
+        self.assertIsNone(self.cursor.x_range_for_snap("left"))
+
     def test_pinch_freeze_confirm_and_latch(self) -> None:
         pos0, _, _ = self.cursor.update(1.0, 0.66, 0.63, p_ratio=0.9, allow_click=True)
         # In freeze zone (between click 0.36 and freeze 0.44): freezes pos, no click
@@ -324,6 +351,7 @@ class TestPosesAndStateMachine(unittest.TestCase):
             t += 0.04
         self.assertEqual(fired, ("swipe_left", "snap_left"))
         self.assertTrue(sm.snap_assist_mode)
+        self.assertEqual(sm.snap_side, "left")
 
         # In snap_assist, a smaller swipe (dx=-0.09 < 0.11) should NOT re-snap
         t += 1.2
@@ -342,6 +370,7 @@ class TestPosesAndStateMachine(unittest.TestCase):
             t += 0.04
         self.assertEqual(fired, ("swipe_right", "snap_right"))
         self.assertTrue(sm.snap_assist_mode)
+        self.assertEqual(sm.snap_side, "right")
 
         # Shaka pauses, then resumes while paused
         t += 1.2
@@ -350,6 +379,7 @@ class TestPosesAndStateMachine(unittest.TestCase):
             t += 0.03
         self.assertEqual(fired, ("shaka", "toggle_pause"))
         self.assertTrue(sm.paused)
+        self.assertIsNone(sm.snap_side)
 
         for _ in range(3):
             sm.update_hand(t, None, 0.65, 0.65)
@@ -414,6 +444,24 @@ class TestUtilitiesAndConfig(unittest.TestCase):
             rec = json.loads(log_path.read_text(encoding="utf-8").strip().splitlines()[-1])
             self.assertEqual(rec["event"], "test")
             self.assertEqual(rec["msg"], "中文事件测试")
+
+    def test_trace_recorder_throttling_and_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_path = Path(tmp) / "trace.jsonl"
+            tracer = gm.TraceRecorder(trace_path, min_interval_s=0.1)
+            tracer.start(10.0, reset_file=True)
+            lms = _make_hand(True, True, True, True, True)
+            tracer.record(10.00, "normal", "OK", "open_palm", "UUUUU", False, 0.5, 720, 450, lms)
+            # Throttled (dt=0.04 < 0.1) without event
+            tracer.record(10.04, "normal", "OK", "open_palm", "UUUUU", False, 0.6, 720, 450, lms)
+            # Event forces write even within interval
+            tracer.record(10.05, "normal", "OK", "open_palm", "UUUUU", False, 0.0, 720, 450, lms, event={"gesture": "open_palm", "action": "task_view", "mode": "normal"})
+            tracer.stop()
+            tracer.record(12.00, "normal", "OK", None, "-----", False, 0.0, 720, 450, None)
+            lines = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(len(lines[0]["lm"]), 21)
+            self.assertEqual(lines[1]["ev"]["action"], "task_view")
 
     def test_config_json_sanity(self) -> None:
         cfg = _load_base_cfg()

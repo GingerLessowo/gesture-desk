@@ -114,11 +114,12 @@ def set_autostart(enabled: bool) -> None:
 
 
 class GestureTrayApp:
-    def __init__(self) -> None:
+    def __init__(self, start_trace: bool = False) -> None:
         self.lock = threading.Lock()
         self.state = "STARTING"
         self.preview_enabled = False
         self.dot_enabled = True
+        self.trace_enabled = bool(start_trace)
         self.proc: subprocess.Popen | None = None
         self.dot = StatusDotOverlay(visible=self.dot_enabled)
         self.stopping = False
@@ -147,6 +148,11 @@ class GestureTrayApp:
                 "角落状态点",
                 self.toggle_dot,
                 checked=lambda _item: self.dot_enabled,
+            ),
+            pystray.MenuItem(
+                "录制骨架轨迹",
+                self.toggle_trace,
+                checked=lambda _item: self.trace_enabled,
             ),
             pystray.MenuItem("重载 config.json", self.reload_config),
             pystray.Menu.SEPARATOR,
@@ -185,6 +191,8 @@ class GestureTrayApp:
         cmd = [py_cmd, str(MVP_SCRIPT), "--control-stdin"]
         if not self.preview_enabled:
             cmd.append("--no-preview")
+        if self.trace_enabled:
+            cmd.extend(["--trace", str(SCRIPT_DIR / "session_trace.jsonl")])
 
         flags = subprocess.CREATE_NO_WINDOW if (sys.platform == "win32" and not self.preview_enabled) else 0
         proc = subprocess.Popen(
@@ -295,6 +303,11 @@ class GestureTrayApp:
         self.dot.set_visible(self.dot_enabled)
         self.icon.update_menu()
 
+    def toggle_trace(self, _icon=None, _item=None) -> None:
+        self.trace_enabled = not self.trace_enabled
+        self._send_cmd("start_trace" if self.trace_enabled else "stop_trace")
+        self.icon.update_menu()
+
     def reload_config(self, _icon=None, _item=None) -> None:
         self._send_cmd("reload")
 
@@ -332,6 +345,7 @@ def _selftest() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="System tray launcher for gesture-desk.")
     parser.add_argument("--selftest", action="store_true", help="Validate icons and paths without running tray.")
+    parser.add_argument("--start-trace", action="store_true", help="Start recording privacy-free skeleton trace on launch.")
     args = parser.parse_args()
     if args.selftest:
         return _selftest()
@@ -340,7 +354,7 @@ def main() -> int:
         print("[INFO] gesture-desk tray is already running.")
         return 0
     try:
-        GestureTrayApp().run()
+        GestureTrayApp(start_trace=args.start_trace).run()
     finally:
         mutex.release()
     return 0

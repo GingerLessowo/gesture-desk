@@ -14,7 +14,7 @@ Powered by Google **MediaPipe Tasks `HandLandmarker`** and pure `ctypes` Win32 A
 ## Features
 
 - **Native Windows window control**: Maximize / restore (`Win+Up`), snap left / right (`Win+Left/Right`), native Task View (`Win+Tab`), and Snap Assist window selection.
-- **Low-effort wrist cursor**: In Task View / Snap Assist, your index finger moves smoothly inside a small comfortable zone via a 1-Euro filter mapped across the full screen. Peace (`V`) or pinch freezes the cursor and clicks without jitter.
+- **Low-effort wrist cursor**: In Task View, move your relaxed/open hand smoothly inside a small comfortable zone via a 1-Euro filter mapped across the screen, and confirm with Peace (`V`) or pinch. In **Snap Assist**, the cursor automatically maps strictly to the **opposite half** (`snap_left` → right half, `snap_right` → left half) so you never accidentally click back onto the already-snapped window.
 - **Layered false-positive protection**:
   - **10s mouse/keyboard guard**: Any real mouse or keyboard input automatically pauses gesture recognition for 10 seconds (sliding window) and skips MediaPipe inference while headless.
   - **Instant physical mouse yield**: Moving the real mouse `> 45px` or pressing any key/button exits cursor mode within 1 frame.
@@ -61,7 +61,7 @@ uv pip install -r requirements.txt
 | **Normal** | Open palm (hold) | `Win+Tab` | Opens native Task View and enters cursor mode |
 | **Normal** | Palm swipe left / right | `Win+Left` / `Win+Right` | Snaps window and enters **Snap Assist cursor mode** |
 | **Normal** | Peace (`V`, hold) | `Win+Up` | Maximize / restore active window |
-| **Task View / Snap Assist** | Move index finger | Move cursor | Small wrist box mapped to screen with 1-Euro smoothing |
+| **Task View / Snap Assist** | Move relaxed / open hand | Move cursor | Small wrist box with 1-Euro smoothing (opposite half-screen in Snap Assist) |
 | **Task View / Snap Assist** | Peace (`V`) or pinch | Left click | Auto-freezes cursor before clicking, returns to normal |
 | **Snap Assist** | Fast swipe left / right | Re-snap | Switches snap side without pressing `Esc` first |
 | **Task View / Snap Assist** | Open palm (after release) | `Esc` | Cancels and exits cursor mode |
@@ -82,7 +82,8 @@ Edit and reload via tray menu **重载 config.json** or press `r` in the debug p
 
 - `camera.index` / `camera.mirror`: Camera device index and horizontal mirror flip.
 - `roi.y_min` / `roi.y_max`: Active vertical zone (default `0.42`–`0.85`).
-- `cursor.x_min`–`x_max` / `cursor.y_min`–`y_max`: Comfortable wrist-cursor mapping box.
+- `cursor.x_min`–`x_max` / `cursor.y_min`–`y_max`: Comfortable wrist-cursor mapping box (default `x: 0.54–0.78`, `y: 0.57–0.70`).
+- `cursor.snap_assist_half_screen` / `cursor.snap_assist_half_pad`: Restrict Snap Assist cursor to the opposite half-screen with inward margin (default `true` / `0.02`).
 - `cursor.pinch_box_margin`: Margin around cursor box allowed for pinch clicks (default `0.08`; set `-1` to disable).
 - `input_guard.enabled` / `input_guard.seconds`: Mouse/keyboard anti-misoperation guard (default `true` / `10.0`).
 - `logging.diag` / `logging.max_bytes`: Optional 1Hz diagnostics and JSONL rotation threshold (default `false` / `5 MB`).
