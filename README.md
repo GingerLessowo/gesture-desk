@@ -9,6 +9,8 @@
 
 基于 Google **MediaPipe Tasks `HandLandmarker`** 与纯 `ctypes` Win32 API（`SendInput` / `GetLastInputInfo` / `EnumWindows`），无全局键鼠钩子，不上传任何画面。
 
+![gesture-desk 合成演示预览（无真实画面或隐私）](assets/demo.gif)
+
 ## 核心特性
 
 - **原生系统控窗**：最大化/还原（`Win+↑`）、左右分屏（`Win+←/→`）、原生任务视图（`Win+Tab`）、分屏选窗预览（Snap Assist）

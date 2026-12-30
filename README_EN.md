@@ -9,6 +9,8 @@ Lightweight, offline Windows **webcam hand-gesture window switcher** built for l
 
 Powered by Google **MediaPipe Tasks `HandLandmarker`** and pure `ctypes` Win32 APIs (`SendInput` / `GetLastInputInfo` / `EnumWindows`) — no global keyboard/mouse hooks, no video upload, no telemetry.
 
+![gesture-desk synthetic demo preview (privacy-free)](assets/demo.gif)
+
 ## Features
 
 - **Native Windows window control**: Maximize / restore (`Win+Up`), snap left / right (`Win+Left/Right`), native Task View (`Win+Tab`), and Snap Assist window selection.
