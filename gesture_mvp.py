@@ -45,7 +45,9 @@ from window_actions import (
 )
 from window_picker import CARDS_PER_PAGE, WindowPickerOverlay
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))
+SCRIPT_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", SCRIPT_DIR))
 DEFAULT_CONFIG_PATH = SCRIPT_DIR / "config.json"
 DEFAULT_LOG_PATH = SCRIPT_DIR / "debug_events.jsonl"
 DEFAULT_TRACE_PATH = SCRIPT_DIR / "session_trace.jsonl"
@@ -1105,7 +1107,18 @@ def _draw_overlay(
         cv2.rectangle(frame, (12, h - 12), (12 + bar_w, h - 5), status_color, -1)
 
 
-def main() -> int:
+def ensure_default_config(config_path: Path) -> Path:
+    """Copy bundled default config.json next to a frozen executable if missing."""
+    if config_path.exists():
+        return config_path
+    bundled = BUNDLE_DIR / "config.json"
+    if bundled.exists() and bundled.resolve() != config_path.resolve():
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(bundled.read_text(encoding="utf-8"), encoding="utf-8")
+    return config_path
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Minimal discrete hand-gesture window switcher MVP.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="Path to config.json.")
     parser.add_argument("--log", type=Path, default=DEFAULT_LOG_PATH, help="Path to debug JSONL event log.")
@@ -1117,8 +1130,9 @@ def main() -> int:
     parser.add_argument("--control-stdin", action="store_true", help="Read JSON control commands from stdin and emit STATE lines.")
     parser.add_argument("--download-model", action="store_true", help="Auto-download hand_landmarker.task if missing.")
     parser.add_argument("--max-frames", type=int, default=0, help="Stop automatically after N frames (0=infinite).")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
+    ensure_default_config(args.config)
     cfg = load_config(args.config)
     cam_cfg = cfg["camera"]
     model_cfg = cfg["model"]

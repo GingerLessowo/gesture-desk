@@ -26,7 +26,9 @@ import pystray
 
 from status_dot import STATE_STYLE, StatusDotOverlay
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))
+SCRIPT_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", SCRIPT_DIR))
 MVP_SCRIPT = SCRIPT_DIR / "gesture_mvp.py"
 STARTUP_DIR = Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup"
 AUTOSTART_CMD_PATH = STARTUP_DIR / "gesture-desk.cmd"
@@ -101,12 +103,28 @@ def is_autostart_enabled() -> bool:
     return AUTOSTART_CMD_PATH.exists()
 
 
+def _ensure_config_file() -> None:
+    dst = SCRIPT_DIR / "config.json"
+    if dst.exists():
+        return
+    src = BUNDLE_DIR / "config.json"
+    if src.exists() and src.resolve() != dst.resolve():
+        try:
+            dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        except OSError:
+            pass
+
+
 def set_autostart(enabled: bool) -> None:
     if enabled:
         STARTUP_DIR.mkdir(parents=True, exist_ok=True)
-        pythonw = SCRIPT_DIR / ".venv" / "Scripts" / "pythonw.exe"
-        py_exec = pythonw if pythonw.exists() else Path(sys.executable)
-        content = f'@echo off\r\ncd /d "{SCRIPT_DIR}"\r\nstart "" "{py_exec}" "{SCRIPT_DIR / "tray_app.py"}"\r\n'
+        if FROZEN:
+            exe = Path(sys.executable).resolve()
+            content = f'@echo off\r\ncd /d "{SCRIPT_DIR}"\r\nstart "" "{exe}"\r\n'
+        else:
+            pythonw = SCRIPT_DIR / ".venv" / "Scripts" / "pythonw.exe"
+            py_exec = pythonw if pythonw.exists() else Path(sys.executable)
+            content = f'@echo off\r\ncd /d "{SCRIPT_DIR}"\r\nstart "" "{py_exec}" "{SCRIPT_DIR / "tray_app.py"}"\r\n'
         AUTOSTART_CMD_PATH.write_text(content, encoding="utf-8")
     else:
         if AUTOSTART_CMD_PATH.exists():
@@ -186,9 +204,13 @@ class GestureTrayApp:
                 pass
 
     def _spawn_worker(self) -> None:
-        python_exe = SCRIPT_DIR / ".venv" / "Scripts" / "python.exe"
-        py_cmd = str(python_exe if python_exe.exists() else Path(sys.executable))
-        cmd = [py_cmd, str(MVP_SCRIPT), "--control-stdin"]
+        _ensure_config_file()
+        if FROZEN:
+            cmd = [str(Path(sys.executable).resolve()), "--worker", "--control-stdin", "--download-model"]
+        else:
+            python_exe = SCRIPT_DIR / ".venv" / "Scripts" / "python.exe"
+            py_cmd = str(python_exe if python_exe.exists() else Path(sys.executable))
+            cmd = [py_cmd, str(MVP_SCRIPT), "--control-stdin"]
         if not self.preview_enabled:
             cmd.append("--no-preview")
         if self.trace_enabled:
@@ -343,12 +365,35 @@ def _selftest() -> int:
 
 
 def main() -> int:
+    # Sub-mode dispatch for frozen PyInstaller builds (avoids spawning nested tray mutexes)
+    if "--worker" in sys.argv[1:]:
+        import gesture_mvp
+
+        worker_argv = [a for a in sys.argv[1:] if a != "--worker"]
+        return gesture_mvp.main(worker_argv)
+    if "--debug" in sys.argv[1:]:
+        import gesture_mvp
+
+        debug_argv = [a for a in sys.argv[1:] if a != "--debug"]
+        if "--dry-run" not in debug_argv:
+            debug_argv.append("--dry-run")
+        return gesture_mvp.main(debug_argv)
+    if "--status-dot-serve" in sys.argv[1:]:
+        import status_dot
+
+        return status_dot._serve()
+    if "--picker-serve" in sys.argv[1:]:
+        import window_picker
+
+        return window_picker._serve()
+
     parser = argparse.ArgumentParser(description="System tray launcher for gesture-desk.")
     parser.add_argument("--selftest", action="store_true", help="Validate icons and paths without running tray.")
     parser.add_argument("--start-trace", action="store_true", help="Start recording privacy-free skeleton trace on launch.")
     args = parser.parse_args()
     if args.selftest:
         return _selftest()
+    _ensure_config_file()
     mutex = SingleInstanceMutex()
     if not mutex.acquire():
         print("[INFO] gesture-desk tray is already running.")

@@ -38,8 +38,13 @@ class StatusDotOverlay:
 
     def __init__(self, visible: bool = True) -> None:
         self._lock = threading.Lock()
+        cmd = (
+            [sys.executable, "--status-dot-serve"]
+            if getattr(sys, "frozen", False)
+            else [sys.executable, __file__, "--serve"]
+        )
         self._proc = subprocess.Popen(
-            [sys.executable, __file__, "--serve"],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

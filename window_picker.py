@@ -24,8 +24,13 @@ class WindowPickerOverlay:
     def __init__(self, on_click_window: Callable[[dict], None] | None = None) -> None:
         self.on_click_window = on_click_window
         self._lock = threading.Lock()
+        cmd = (
+            [sys.executable, "--picker-serve"]
+            if getattr(sys, "frozen", False)
+            else [sys.executable, __file__, "--serve"]
+        )
         self._proc = subprocess.Popen(
-            [sys.executable, __file__, "--serve"],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

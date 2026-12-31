@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.1 - 2026-12-31
+
+### Packaging & Docs
+- Switched the default GitHub homepage documentation to English (`README.md` = English, `README_ZH.md` = Chinese).
+- Added PyInstaller-safe sub-mode dispatch (`--worker`, `--debug`, `--status-dot-serve`, `--picker-serve`), first-run default `config.json` bootstrap, frozen autostart path handling, and `gesture-desk.spec` / `assets/app.ico`.
+- Published the first prebuilt Windows x64 executable bundle (`gesture-desk-v0.1.1-win64.zip`). Note: `models/hand_landmarker.task` is still not bundled and auto-downloads on first launch.
+
 ## v0.1.0 - 2026-12-30
 
 First public release of **gesture-desk**.
